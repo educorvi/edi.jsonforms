@@ -10,6 +10,7 @@ from edi.jsonforms.views.pydantic_models.FormProperties import FormProperties
 from plone import api
 from plone.base.utils import safe_hasattr
 from typing import Any
+from z3c.relationfield.relation import RelationValue
 
 import copy
 import itertools
@@ -21,13 +22,10 @@ import logging
 logger = logging.getLogger(__name__)
 
 
-def check_for_dependencies(model: IFormElement, is_single_view: bool) -> bool:
-    """
-    returns True if the given model has dependencies that should be checked (if not in
-        single view) and False otherwise
-    """
-    if is_single_view:  # if form-element-view, ignore all dependencies
-        return False
+def check_for_dependencies(model: IFormElement, is_single_view: bool) -> list[RelationValue]:
+    """Return the model's dependency relations, except in single view."""
+    if is_single_view:
+        return []
     return api.relation.get(source=model, relationship="dependencies") if safe_hasattr(model, "dependencies") else []
 
 
@@ -189,33 +187,6 @@ def combine_statements(statements: dict, new_statement: dict) -> dict:
     return combined
 
 
-def _get_option_order_map(selectionfield):
-    # TODO what happens to OptionLists?
-    order_map = {}
-    index = 0
-    for option in selectionfield.restrictedTraverse("@@contentlisting")():
-        if option.portal_type != "Option":
-            continue
-        option_obj = option.getObject()
-        order_map[get_option_name(option_obj)] = index
-        index += 1
-    return order_map
-
-
-def _order_values(values, order_map):
-    deduped = []
-    seen = set()
-    for idx, value in enumerate(values):
-        if value in seen:
-            continue
-        seen.add(value)
-        deduped.append((value, idx))
-    if not order_map:
-        return [value for value, _ in deduped]
-    deduped.sort(key=lambda item: (order_map.get(item[0], len(order_map)), item[1]))
-    return [value for value, _ in deduped]
-
-
 def create_else_statement(child_object: IFormElement) -> dict:
     if child_object.portal_type == "Field" and child_object.answer_type in string_type_fields:
         return {"properties": {create_id(child_object): {"maxLength": 0}}}
@@ -226,6 +197,7 @@ def add_dependent_options(
     selectionfield: ISelectionField,
     is_single_view: bool,
     formProperties: FormProperties,
+    options_list: list[str],
 ):
     """
     this method computes the allOf statement for dependent options of a
@@ -234,124 +206,84 @@ def add_dependent_options(
     if is_single_view:
         return
 
-    formProperties.update_allOf(get_dependent_options(selectionfield, is_single_view))
+    formProperties.update_allOf(get_dependent_options(selectionfield, is_single_view, options_list))
 
 
 def get_dependent_options(  # noqa: C901
-    selectionfield: ISelectionField, is_single_view: bool
+    selectionfield: ISelectionField, is_single_view: bool, options_list: list[str]
 ) -> list[dict[str, Any]]:
-    dependency_option_order = {}
-
-    def add_to_dict(option, dependency, target_dict):
-        parent_key = "SHOWALWAYS"
-        if dependency:
-            parent_key = create_id(dependency.aq_parent)
-            dependency_key = get_option_name(dependency)
-            option_value = get_option_name(option)
-
-            # todo: refactor isMultiField into seperat method and call here and below
-            answer_type = "multi" if dependency.aq_parent.answer_type in ["checkbox", "selectmultiple"] else "single"
-
-            parent_key = f"{answer_type}_{parent_key}"
-            if parent_key not in dependency_option_order:
-                dependency_option_order[parent_key] = _get_option_order_map(dependency.aq_parent)
-            if parent_key in target_dict:
-                if dependency_key in target_dict[parent_key]:
-                    target_dict[parent_key][dependency_key].append(option_value)
-                else:
-                    target_dict[parent_key][dependency_key] = [option_value]
-            else:
-                target_dict[parent_key] = {}
-                target_dict[parent_key][dependency_key] = [option_value]
-        else:
-            target_dict["SHOWALWAYS"].append(get_option_name(option))
-
+    """Restrict the base enum only for combinations that leave options unavailable."""
     allof_list = []
     options = selectionfield.restrictedTraverse("@@contentlisting")()
     parent_object_id = create_id(selectionfield)
-    dependency_dict = {"SHOWALWAYS": []}
-    parent_option_order = _get_option_order_map(selectionfield)
+    dependency_dict: dict[tuple[str, bool], dict[str, set[str]]] = {}
+    show_always: set[str] = set()
+    dependent_options: set[str] = set()
+    base_options = set(options_list)
 
     for option in options:
-        if option.portal_type == "Option":
-            option = option.getObject()
-            if check_for_dependencies(option, is_single_view):
-                dependencies = api.relation.get(source=option, relationship="dependencies")
-                for dep in dependencies:
-                    try:
-                        add_to_dict(option, dep.to_object, dependency_dict)
-                    except Exception:
-                        # dependency got deleted, plone error, ignore this dependency
-                        logging.warning(
-                            f"Dependency of option {option.getId} could not be "
-                            + "accessed, probably because it got deleted."
-                        )
-                        continue
-
-            else:
-                add_to_dict(option, None, dependency_dict)
-
-    # if dependency_dict["SHOWALWAYS"]:
-    #     showalways_list = [entry for entry in dependency_dict["SHOWALWAYS"]]
-    # else:
-    #     showalways_list = []
+        if option.portal_type != "Option":
+            continue
+        option = option.getObject()
+        option_name = get_option_name(option)
+        if option_name not in base_options:
+            continue
+        dependencies = check_for_dependencies(option, is_single_view)
+        if not dependencies:
+            show_always.add(option_name)
+            continue
+        dependent_options.add(option_name)
+        for relation in dependencies:
+            try:
+                dependency = relation.to_object
+            except Exception:
+                logger.warning("Dependency of option %s could not be accessed.", option.getId())
+                continue
+            if dependency is None:
+                show_always.add(option_name)
+                continue
+            source = dependency.aq_parent
+            key = (create_id(source), source.answer_type not in single_answer_types)
+            dependency_dict.setdefault(key, {}).setdefault(get_option_name(dependency), set()).add(option_name)
 
     possibilities = []
-
-    for selectionfield_id in dependency_dict:
-        if selectionfield_id == "SHOWALWAYS":
-            continue
-        if selectionfield_id.startswith("multi_"):
-            # possibilities.append([[(selectionfield_id, None)], [selectionfield_id]])
-            # selectionfield_options = []
-            subsets = []
-            for r in range(len(dependency_dict[selectionfield_id]) + 1):
-                subsets.extend(itertools.combinations(dependency_dict[selectionfield_id], r))
-            possibilities.append([[selectionfield_id, sub] for sub in subsets])
-        else:
+    for (_, is_multi), triggers in dependency_dict.items():
+        if is_multi:
             possibilities.append(
-                [[selectionfield_id, None]]
-                + [[selectionfield_id, option_id] for option_id in dependency_dict[selectionfield_id]]
+                [subset for size in range(len(triggers) + 1) for subset in itertools.combinations(triggers, size)]
             )
+        else:
+            possibilities.append([(), *((trigger,) for trigger in triggers)])
 
-    if possibilities:
-        all_combinations = list(itertools.product(*possibilities))
-    else:
-        return []
+    for combination in itertools.product(*possibilities):
+        properties = {}
+        required = []
+        allowed = (base_options - dependent_options) | show_always
+        for ((source_id, is_multi), triggers), selected in zip(dependency_dict.items(), combination, strict=True):
+            for trigger in selected:
+                allowed.update(triggers[trigger])
+            if selected:
+                required.append(source_id)
 
-    for combination in all_combinations:
-        if_dict = {"properties": {}, "required": []}
-        then_enum = dependency_dict["SHOWALWAYS"][:]
-        for sublist in combination:
-            if sublist[1] is None or sublist[1] == ():
-                continue
-            selectionfield_id = sublist[0]
-            selectionfield_id_clean = selectionfield_id.split("_", 1)[1]
-
-            if selectionfield_id.startswith("multi_"):
-                const_values = list(sublist[1])
-                order_map = dependency_option_order.get(selectionfield_id)
-                if order_map:
-                    const_values.sort(key=lambda value: order_map.get(value, len(order_map)))
-                if_dict["properties"][selectionfield_id_clean] = {
-                    "const": const_values
-                    # "contains": {"enum": const_values}
-                }
-                for o in sublist[1]:
-                    then_enum.extend(dependency_dict[selectionfield_id][o])
+            if is_multi:
+                checks: list[dict[str, Any]] = [{"contains": {"const": trigger}} for trigger in selected]
+                unselected = [trigger for trigger in triggers if trigger not in selected]
+                if unselected:
+                    checks.append({"not": {"contains": {"enum": unselected}}})
+                properties[source_id] = checks[0] if len(checks) == 1 else {"allOf": checks}
+            elif selected:
+                properties[source_id] = {"const": selected[0]}
             else:
-                if_dict["properties"][selectionfield_id_clean] = {"const": sublist[1]}
-                then_enum.extend(dependency_dict[selectionfield_id][sublist[1]])
-            if_dict["required"].append(selectionfield_id_clean)
-        if len(then_enum) > len(dependency_dict["SHOWALWAYS"]):
-            # todo: see todo above
-            ordered_then_enum = _order_values(then_enum, parent_option_order)
-            if option.aq_parent.answer_type in ["checkbox", "selectmultiple"]:
-                then_enum = {"items": {"enum": ordered_then_enum}}
-            else:
-                then_enum = {"enum": ordered_then_enum}
-            allof_list.append({
-                "if": if_dict,
-                "then": {"properties": {parent_object_id: then_enum}},
-            })
+                properties[source_id] = {"not": {"enum": list(triggers)}}
+
+        if allowed == base_options:
+            continue
+        ordered_options = [option for option in options_list if option in allowed]
+        restriction: dict[str, Any] = {"enum": ordered_options} if ordered_options else {"not": {}}
+        if selectionfield.answer_type not in single_answer_types:
+            restriction = {"items": restriction}
+        if_dict: dict[str, Any] = {"properties": properties}
+        if required:
+            if_dict["required"] = required
+        allof_list.append({"if": if_dict, "then": {"properties": {parent_object_id: restriction}}})
     return allof_list

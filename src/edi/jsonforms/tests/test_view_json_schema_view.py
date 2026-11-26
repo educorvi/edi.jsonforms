@@ -9,6 +9,8 @@ from edi.jsonforms.tests._test_schema_views import test_json_schema_view_is_regi
 from edi.jsonforms.tests._test_schema_views import test_json_schema_view_not_matching_interface
 from edi.jsonforms.views.common import create_id
 from plone import api
+from types import SimpleNamespace
+from unittest.mock import patch
 
 
 # from zope.component import getMultiAdapter
@@ -508,6 +510,34 @@ class ViewsJsonSchemaFormWithSelectionFieldTest(unittest.TestCase):
 
         api.content.create(type="Option", title="option 3", container=self.selectionfield)
         test_options_for_answer_types(["option 1", "option 2", "option 3"])
+
+    def test_dependent_options_narrow_the_base_enum(self):
+        source = api.content.create(type="SelectionField", title="source", container=self.form)
+        source.answer_type = "radio"
+        trigger = api.content.create(type="Option", title="trigger", container=source)
+        self.selectionfield.answer_type = "checkbox"
+        api.content.create(type="Option", title="always", container=self.selectionfield)
+        dependent = api.content.create(type="Option", title="dependent", container=self.selectionfield)
+
+        get_relations = api.relation.get
+
+        def get_option_relations(*args, **kwargs):
+            if kwargs.get("source") == dependent and kwargs.get("relationship") == "dependencies":
+                return [SimpleNamespace(to_object=trigger)]
+            return get_relations(*args, **kwargs)
+
+        with patch.object(api.relation, "get", side_effect=get_option_relations):
+            schema = json.loads(self.view())
+
+        target_id = create_id(self.selectionfield)
+        self.assertEqual(schema["properties"][target_id]["items"]["enum"], ["always", "dependent"])
+        self.assertEqual(
+            schema["allOf"],
+            [{
+                "if": {"properties": {create_id(source): {"not": {"enum": ["trigger"]}}}},
+                "then": {"properties": {target_id: {"items": {"enum": ["always"]}}}},
+            }],
+        )
 
     def test_additional_information(self):
         # should not change the schema

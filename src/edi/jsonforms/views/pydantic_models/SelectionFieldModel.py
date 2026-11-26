@@ -113,7 +113,8 @@ class SelectionFieldModel(BaseFormElementModel):
         """
         gets options as strings of
             self.form_element.restrictedTraverse("@@contentlisting")()
-        includes dependencies in the computation
+        applies request-level show conditions, but leaves option dependencies
+        to the conditional schema
 
         :param generatorArguments: can be i.e. is_single_view, to get all options
             regardless of conditions and dependencies
@@ -140,8 +141,7 @@ class SelectionFieldModel(BaseFormElementModel):
             if o.portal_type == "Option":
                 if show:
                     option_model = OptionModel.from_option(o)
-                    if not option_model.check_dependencies(generatorArguments.is_single_view):
-                        options_list.append(option_model.get_option_name())
+                    options_list.append(option_model.get_option_name())
             elif o.portal_type == "OptionList" and show:
                 keys, vals = get_keys_and_values_for_options_list(o)
                 if self.form_element.use_id_in_schema:
@@ -196,6 +196,7 @@ class SelectionFieldModel(BaseFormElementModel):
             self.form_element,
             generatorArguments.is_single_view,
             generatorArguments.formProperties,
+            options_list,
         )
         # schema["allOf"].extend(self.get_dependent_options(child_object))
 
