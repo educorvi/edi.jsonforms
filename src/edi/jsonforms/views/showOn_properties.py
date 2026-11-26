@@ -28,10 +28,7 @@ def find_scope(lookup_scopes, obj, reference=None) -> str:
 
     # scope wasn't saved yet, has to be computed manually and then save it
     if scope is None:
-        parent = obj.aq_parent
-        if obj.portal_type == "Option":
-            parent = parent.aq_parent
-        scope = get_path(obj, reference)
+        scope = get_path(obj.aq_parent, reference) if obj.portal_type == "Option" else get_path(obj, reference)
         lookup_scopes[obj_id] = scope
 
     return scope
