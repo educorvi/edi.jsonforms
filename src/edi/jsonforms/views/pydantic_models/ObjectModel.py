@@ -183,8 +183,9 @@ class ObjectModel(BaseFormElementModel):
         # give the children the same dependencies as the closest ancestor with
         #     dependencies if they have none of their own
         if model.get_dependencies() == []:
-            parent_dependencies = get_dependencies_of_closest_ancestor_with_dependencies(model)
+            parent_dependencies, dependency_connection_and = get_dependencies_of_closest_ancestor_with_dependencies(model)
             model.extend_dependencies(parent_dependencies)
+            model.dependency_connection_and = dependency_connection_and
 
         # add child model to properties of self
         self.set_property(model.get_id(), model)
