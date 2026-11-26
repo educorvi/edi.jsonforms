@@ -75,16 +75,16 @@ def add_dependent_required(  # noqa: C901
     allof_copy = copy.deepcopy(formProperties.allOf)
     dependentrequired_copy = copy.deepcopy(formProperties.dependentRequired)
 
-    for dep in child.get_dependencies():
+    dependencies = child.get_dependencies()
+    and_if_then_statement = {"if": {}, "then": {}}  # stays emtpy if connection_type is "or"
+    for i, dep in enumerate(dependencies):
         try:
             dep = dep.to_object
             if dep is None:
                 continue
         except Exception:
             # dependency got deleted, plone error, ignore this dependency
-            logging.warning(
-                f"Dependency of {child.get_id()} could not be accessed, " + "probably because it got deleted."
-            )
+            logger.warning(f"Dependency of {child.get_id()} could not be accessed, probably because it got deleted.")
             continue
 
         if dep.portal_type == "Option":
@@ -147,15 +147,46 @@ def add_dependent_required(  # noqa: C901
             else_statement = create_else_statement(child.form_element)
             if else_statement:
                 if_statement["else"] = else_statement
-        if_then = {**if_statement, **then_statement}
-        formProperties.update_allOf([if_then])
+
+        if not child.dependency_connection_and:
+            if_then = {**if_statement, **then_statement}
+            formProperties.update_allOf([if_then])
+        else:
+            if i == 0:  # then_statement is always the same, only update once
+                and_if_then_statement.update(then_statement)
+
+            and_if_then_statement = combine_statements(and_if_then_statement, if_statement)
+
+            if i == len(dependencies) - 1:
+                formProperties.update_allOf([and_if_then_statement])
     # Check that at least one dependency wasn't deleted so that 'allOf' and/or
     #     'dependentRequired' changed.
     # Otherwise add child_object to required-list of the schema, because it is
     #     required and not dependent required, if it has no valid dependencies anymore
     if allof_copy == formProperties.allOf and dependentrequired_copy == formProperties.dependentRequired:
         formProperties.update_required([child.get_id()])
-    return
+
+
+def combine_statements(statements: dict, new_statement: dict) -> dict:
+    combined = statements.copy()
+    if isinstance(new_statement, dict) and isinstance(combined, dict):
+        for key, value in new_statement.items():
+            if key not in combined:
+                combined[key] = value
+            else:
+                if key == "contains":
+                    return {"allOf": [statements, new_statement]}
+                else:
+                    combined_statements = combine_statements(combined[key], value)
+                    if "allOf" in combined_statements and len(combined_statements.keys()) == 1:
+                        combined[key] = combined_statements
+                    else:
+                        combined[key] = combined_statements
+    elif isinstance(new_statement, list) and isinstance(combined, list):
+        combined.extend(new_statement)
+    else:
+        logger.warning("Cannot combine statements: incompatible types %s and %s", type(combined), type(new_statement))
+    return combined
 
 
 def _get_option_order_map(selectionfield):

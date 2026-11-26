@@ -33,6 +33,7 @@ class BaseFormElementModel(BaseModel, abc.ABC):
     parent: Optional["BaseFormElementModel"]  # actually it can only be an ObjectModel or a model that extends it (Form)
     required_choice: bool | None = False
     dependencies: list[IFormElement] | None = Field(default_factory=list)
+    dependency_connection_and: bool | None = False
 
     class Config:
         arbitrary_types_allowed = True
@@ -55,6 +56,7 @@ class BaseFormElementModel(BaseModel, abc.ABC):
             if safe_hasattr(form_element, "dependencies")
             else []
         )
+        connection_type = getattr(form_element, "connection_type", False)
         super().__init__(
             form_element=form_element,
             element_id=create_id(form_element),
@@ -64,6 +66,7 @@ class BaseFormElementModel(BaseModel, abc.ABC):
             parent=parent_model,
             required_choice=required_choice,
             dependencies=dependencies,
+            dependency_connection_and=connection_type,
         )
 
     @property
@@ -104,6 +107,7 @@ class BaseFormElementModel(BaseModel, abc.ABC):
             "dependencies",
             "element_id",
             "required_choice",
+            "dependency_connection_and",
         }
 
     def get_json_schema(self) -> dict:
