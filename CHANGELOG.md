@@ -9,6 +9,20 @@
 
 <!-- towncrier release notes start -->
 
+## 2.0.0a7 (2026-12-01)
+
+
+### Bug fixes:
+
+- ui-schema: fix pre and post html [#4b9d789](https://github.com/educorvi/edi.jsonforms/issues/4b9d789)
+- update pypi [#29668d7](https://github.com/educorvi/edi.jsonforms/issues/29668d7)
+- update translations, update vjf [#f936b7d](https://github.com/educorvi/edi.jsonforms/issues/f936b7d)
+
+
+### Internal:
+
+- add commented fallback error messages [#823439a](https://github.com/educorvi/edi.jsonforms/issues/823439a)
+
 ## 2.0.0a6 (2026-10-20)
 
 
